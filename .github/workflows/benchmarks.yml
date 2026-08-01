@@ -17,6 +17,9 @@ env:
   # Ten percent is a useful default for noisy shared CI runners. Adjust this
   # repository-level value if the project needs a stricter or looser boundary.
   BENCHER_THRESHOLD: "0.10"
+  # Keep every benchmark target in CI, but omit the largest input size. Local
+  # runs use all sizes unless this variable is set explicitly.
+  BENCHMARK_MAX_INPUT_SIZE: "1000"
   # A relative path is valid from the checkout and is available at workflow
   # parse time, unlike the runner context used by the previous configuration.
   CARGO_TARGET_DIR: target
@@ -327,10 +330,11 @@ jobs:
             context_row "Workflow run" "$GITHUB_RUN_ID"
             context_row "Runner" "$RUNNER_OS / ubuntu-latest"
             context_row "Rust" "$rust_version"
-            context_row "Features" "default"
-            context_row "Benchmark targets" "sort, summary_statistics, deviation, core_operations"
-            context_row "Input shapes" "1-D n; correlation 3 x n; histogram n x 2"
-            context_row "Backend" "$backend"
+             context_row "Features" "default"
+             context_row "Benchmark targets" "sort, summary_statistics, deviation, core_operations"
+             context_row "Input shapes" "1-D n; correlation 3 x n; histogram n x 2"
+             context_row "Input size cap" "n <= $BENCHMARK_MAX_INPUT_SIZE"
+             context_row "Backend" "$backend"
             context_row "Comparison" "$baseline_info"
             context_row "Bencher project" "${BENCHER_PROJECT:-not configured}"
             if [[ "$BENCHER_ENABLED" == "true" ]]; then

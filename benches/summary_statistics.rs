@@ -6,6 +6,8 @@ use ndarray_rand::rand_distr::Uniform;
 use ndarray_rand::RandomExt;
 use ndarray_stats::{DescriptiveStatistics, QuantileExt, SummaryStatisticsExt};
 
+mod common;
+
 fn score_f64(summary: &DescriptiveStatistics<f64>) -> f64 {
     summary.count() as f64
         + summary.mean()
@@ -44,7 +46,7 @@ fn score_repeated_axis(data: &Array2<f64>, axis: Axis, weights: &Array1<f64>) ->
 }
 
 fn weighted_std(c: &mut Criterion) {
-    let lens = vec![10, 100, 1000, 10000];
+    let lens = common::benchmark_lengths();
     let mut group = c.benchmark_group("weighted_std");
     group.plot_config(PlotConfiguration::default().summary_scale(AxisScale::Logarithmic));
     for len in &lens {
@@ -65,7 +67,7 @@ fn weighted_std(c: &mut Criterion) {
 }
 
 fn descriptive_statistics(c: &mut Criterion) {
-    let lens = vec![10, 100, 1_000, 10_000];
+    let lens = common::benchmark_lengths();
     let mut group = c.benchmark_group("descriptive_statistics");
     group.plot_config(PlotConfiguration::default().summary_scale(AxisScale::Logarithmic));
 
@@ -100,7 +102,7 @@ fn descriptive_statistics(c: &mut Criterion) {
 }
 
 fn descriptive_statistics_axis(c: &mut Criterion) {
-    let lens = vec![10, 100, 1_000, 10_000];
+    let lens = common::benchmark_lengths();
     let mut group = c.benchmark_group("descriptive_statistics_axis");
     group.plot_config(PlotConfiguration::default().summary_scale(AxisScale::Logarithmic));
 
@@ -142,7 +144,7 @@ fn descriptive_statistics_axis(c: &mut Criterion) {
 }
 
 fn descriptive_statistics_f32(c: &mut Criterion) {
-    let lens = vec![10, 100, 1_000, 10_000];
+    let lens = common::benchmark_lengths();
     let mut group = c.benchmark_group("descriptive_statistics_f32");
     group.plot_config(PlotConfiguration::default().summary_scale(AxisScale::Logarithmic));
 
