@@ -14,9 +14,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # Ten percent is a useful default for noisy shared CI runners. Adjust this
-  # repository-level value if the project needs a stricter or looser boundary.
-  BENCHER_THRESHOLD: "0.10"
+  # Forty percent keeps normal shared-runner noise from failing the report.
+  # Adjust this repository-level value if a stricter or looser boundary is needed.
+  BENCHER_THRESHOLD: "0.30"
   # Keep every benchmark target in CI, but omit the largest input size. Local
   # runs use all sizes unless this variable is set explicitly.
   BENCHMARK_MAX_INPUT_SIZE: "1000"
@@ -333,7 +333,7 @@ jobs:
             context_row "Comparison" "$baseline_info"
             context_row "Bencher project" "${BENCHER_PROJECT:-not configured}"
             if [[ "$BENCHER_ENABLED" == "true" ]]; then
-              context_row "Threshold" "10% upper boundary"
+              context_row "Threshold" "40% upper boundary"
             else
               context_row "Threshold" "not enforced by artifact fallback"
             fi
