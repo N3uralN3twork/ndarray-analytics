@@ -175,11 +175,9 @@ With `NumericPolicy::reject_non_finite()`, the same calls return a
 `NumericPolicy::propagate()`, no filtering occurs and IEEE-754 behavior is
 preserved.
 
-The current `harmonic_mean_with_policy` implementation returns the reciprocal
-of the intended harmonic mean (`0.666...` for `missing`), while the legacy
-`harmonic_mean` returns `1.5`. The table documents the method's stated
-statistical meaning; this implementation discrepancy is not changed by this
-documentation-only update.
+`harmonic_mean_with_policy` applies the selected policy before calculating
+`n / sum(1 / x)`, so the `missing` example above returns `1.5`, matching the
+legacy `harmonic_mean` result for the retained values.
 
 ## Errors and edge cases
 

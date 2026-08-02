@@ -4,7 +4,9 @@ use crate::errors::{
     EmptyInput, MultiInputError, ShapeMismatch, StatisticalError, StatisticalErrorContext,
     StatisticalOperation, SummaryStatisticsError,
 };
-use crate::policies::{apply_numeric_policy_pair, collect_with_numeric_policy, NumericPolicy};
+use crate::policies::{
+    apply_numeric_policy_pair, collect_with_numeric_policy, fold_with_numeric_policy, NumericPolicy,
+};
 use ndarray::{Array, ArrayBase, ArrayRef, Axis, Data, Dimension, Ix1, RemoveAxis};
 use num_integer::IterBinomial;
 use num_traits::{Float, FromPrimitive, Zero};
@@ -105,8 +107,18 @@ where
         A: Float + FromPrimitive,
     {
         let context = StatisticalErrorContext::new(StatisticalOperation::Mean);
-        let values = collect_with_numeric_policy(self.iter().copied(), policy, context)?;
-        mean_values(&values, context)
+        let (sum, count) = fold_with_numeric_policy(
+            self.iter().copied(),
+            policy,
+            context,
+            A::zero(),
+            |sum, value| sum + value,
+        )?;
+        if count == 0 {
+            Err(StatisticalError::EmptyInput { context })
+        } else {
+            Ok(sum / A::from_usize(count).expect("length must convert to A"))
+        }
     }
 
     fn weighted_mean_with_policy(
@@ -118,8 +130,21 @@ where
         A: Float + FromPrimitive,
     {
         let context = StatisticalErrorContext::new(StatisticalOperation::WeightedMean);
-        let pairs = collect_weight_pairs(self, weights, policy, context)?;
-        weighted_mean_values(&pairs, context)
+        let ((weighted_sum, weight_sum), count) = fold_weighted_pairs(
+            self,
+            weights,
+            policy,
+            context,
+            (A::zero(), A::zero()),
+            |(weighted_sum, weight_sum), value, weight| {
+                (weighted_sum + value * weight, weight_sum + weight)
+            },
+        )?;
+        if count == 0 {
+            Err(StatisticalError::EmptyInput { context })
+        } else {
+            Ok(weighted_sum / weight_sum)
+        }
     }
 
     fn weighted_sum_with_policy(
@@ -131,8 +156,19 @@ where
         A: Float + FromPrimitive,
     {
         let context = StatisticalErrorContext::new(StatisticalOperation::WeightedSum);
-        let pairs = collect_weight_pairs(self, weights, policy, context)?;
-        weighted_sum_values(&pairs, context)
+        let (sum, count) = fold_weighted_pairs(
+            self,
+            weights,
+            policy,
+            context,
+            A::zero(),
+            |sum, value, weight| sum + value * weight,
+        )?;
+        if count == 0 {
+            Err(StatisticalError::EmptyInput { context })
+        } else {
+            Ok(sum)
+        }
     }
 
     fn weighted_mean_axis_with_policy(
@@ -145,22 +181,32 @@ where
         A: Float + FromPrimitive,
         D: RemoveAxis,
     {
-        let context =
-            StatisticalErrorContext::axis(StatisticalOperation::WeightedMean, axis.index());
-        let pairs = weighted_axis_values(self, axis, weights, policy, context)?;
+        let pairs = fold_weighted_axis(
+            self,
+            axis,
+            weights,
+            policy,
+            StatisticalOperation::WeightedMean,
+            (A::zero(), A::zero()),
+            |(weighted_sum, weight_sum), value, weight| {
+                (weighted_sum + value * weight, weight_sum + weight)
+            },
+        )?;
         let shape = self.raw_dim().remove_axis(axis);
         let values = pairs
             .into_iter()
             .enumerate()
-            .map(|(lane, pairs)| {
-                weighted_mean_values(
-                    &pairs,
-                    StatisticalErrorContext::axis_lane(
-                        StatisticalOperation::WeightedMean,
-                        axis.index(),
-                        lane,
-                    ),
-                )
+            .map(|(lane, ((weighted_sum, weight_sum), count))| {
+                let context = StatisticalErrorContext::axis_lane(
+                    StatisticalOperation::WeightedMean,
+                    axis.index(),
+                    lane,
+                );
+                if count == 0 {
+                    Err(StatisticalError::EmptyInput { context })
+                } else {
+                    Ok(weighted_sum / weight_sum)
+                }
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Array::from_shape_vec(shape, values)
@@ -177,22 +223,30 @@ where
         A: Float + FromPrimitive,
         D: RemoveAxis,
     {
-        let context =
-            StatisticalErrorContext::axis(StatisticalOperation::WeightedSum, axis.index());
-        let pairs = weighted_axis_values(self, axis, weights, policy, context)?;
+        let pairs = fold_weighted_axis(
+            self,
+            axis,
+            weights,
+            policy,
+            StatisticalOperation::WeightedSum,
+            A::zero(),
+            |sum, value, weight| sum + value * weight,
+        )?;
         let shape = self.raw_dim().remove_axis(axis);
         let values = pairs
             .into_iter()
             .enumerate()
-            .map(|(lane, pairs)| {
-                weighted_sum_values(
-                    &pairs,
-                    StatisticalErrorContext::axis_lane(
-                        StatisticalOperation::WeightedSum,
-                        axis.index(),
-                        lane,
-                    ),
-                )
+            .map(|(lane, (sum, count))| {
+                let context = StatisticalErrorContext::axis_lane(
+                    StatisticalOperation::WeightedSum,
+                    axis.index(),
+                    lane,
+                );
+                if count == 0 {
+                    Err(StatisticalError::EmptyInput { context })
+                } else {
+                    Ok(sum)
+                }
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Array::from_shape_vec(shape, values)
@@ -204,15 +258,17 @@ where
         A: Float + FromPrimitive,
     {
         let context = StatisticalErrorContext::new(StatisticalOperation::HarmonicMean);
-        let values = collect_with_numeric_policy(self.iter().copied(), policy, context)?;
-        if values.is_empty() {
+        let (sum, count) = fold_with_numeric_policy(
+            self.iter().copied(),
+            policy,
+            context,
+            A::zero(),
+            |sum, value| sum + value.recip(),
+        )?;
+        if count == 0 {
             return Err(StatisticalError::EmptyInput { context });
         }
-        let sum = values
-            .iter()
-            .copied()
-            .fold(A::zero(), |sum, value| sum + value.recip());
-        Ok((A::from_usize(values.len()).expect("length must convert to A") / sum).recip())
+        Ok(A::from_usize(count).expect("length must convert to A") / sum)
     }
 
     fn geometric_mean_with_policy(&self, policy: NumericPolicy) -> Result<A, StatisticalError>
@@ -220,15 +276,17 @@ where
         A: Float + FromPrimitive,
     {
         let context = StatisticalErrorContext::new(StatisticalOperation::GeometricMean);
-        let values = collect_with_numeric_policy(self.iter().copied(), policy, context)?;
-        if values.is_empty() {
+        let (sum, count) = fold_with_numeric_policy(
+            self.iter().copied(),
+            policy,
+            context,
+            A::zero(),
+            |sum, value| sum + value.ln(),
+        )?;
+        if count == 0 {
             return Err(StatisticalError::EmptyInput { context });
         }
-        let sum = values
-            .iter()
-            .copied()
-            .fold(A::zero(), |sum, value| sum + value.ln());
-        Ok((sum / A::from_usize(values.len()).expect("length must convert to A")).exp())
+        Ok((sum / A::from_usize(count).expect("length must convert to A")).exp())
     }
 
     fn raw_moment_with_policy(
@@ -326,8 +384,15 @@ where
         A: Float + FromPrimitive,
     {
         let context = StatisticalErrorContext::new(StatisticalOperation::WeightedVariance);
-        let pairs = collect_weight_pairs(self, weights, policy, context)?;
-        weighted_variance_values(&pairs, ddof, context)
+        let (state, count) = fold_weighted_pairs(
+            self,
+            weights,
+            policy,
+            context,
+            (A::zero(), A::zero(), A::zero()),
+            update_weighted_variance,
+        )?;
+        weighted_variance_state(state.0, state.1, state.2, count, ddof, context)
     }
 
     fn weighted_std_with_policy(
@@ -339,7 +404,16 @@ where
     where
         A: Float + FromPrimitive,
     {
-        Ok(self.weighted_var_with_policy(weights, ddof, policy)?.sqrt())
+        let context = StatisticalErrorContext::new(StatisticalOperation::WeightedStandardDeviation);
+        let (state, count) = fold_weighted_pairs(
+            self,
+            weights,
+            policy,
+            context,
+            (A::zero(), A::zero(), A::zero()),
+            update_weighted_variance,
+        )?;
+        Ok(weighted_variance_state(state.0, state.1, state.2, count, ddof, context)?.sqrt())
     }
 
     fn weighted_var_axis_with_policy(
@@ -353,16 +427,25 @@ where
         A: Float + FromPrimitive,
         D: RemoveAxis,
     {
-        let context =
-            StatisticalErrorContext::axis(StatisticalOperation::WeightedVariance, axis.index());
-        let pairs = weighted_axis_values(self, axis, weights, policy, context)?;
+        let pairs = fold_weighted_axis(
+            self,
+            axis,
+            weights,
+            policy,
+            StatisticalOperation::WeightedVariance,
+            (A::zero(), A::zero(), A::zero()),
+            update_weighted_variance,
+        )?;
         let shape = self.raw_dim().remove_axis(axis);
         let values = pairs
             .into_iter()
             .enumerate()
-            .map(|(lane, pairs)| {
-                weighted_variance_values(
-                    &pairs,
+            .map(|(lane, (state, count))| {
+                weighted_variance_state(
+                    state.0,
+                    state.1,
+                    state.2,
+                    count,
                     ddof,
                     StatisticalErrorContext::axis_lane(
                         StatisticalOperation::WeightedVariance,
@@ -387,9 +470,37 @@ where
         A: Float + FromPrimitive,
         D: RemoveAxis,
     {
-        Ok(self
-            .weighted_var_axis_with_policy(axis, weights, ddof, policy)?
-            .mapv_into(|value| value.sqrt()))
+        let pairs = fold_weighted_axis(
+            self,
+            axis,
+            weights,
+            policy,
+            StatisticalOperation::WeightedStandardDeviation,
+            (A::zero(), A::zero(), A::zero()),
+            update_weighted_variance,
+        )?;
+        let shape = self.raw_dim().remove_axis(axis);
+        let values = pairs
+            .into_iter()
+            .enumerate()
+            .map(|(lane, (state, count))| {
+                weighted_variance_state(
+                    state.0,
+                    state.1,
+                    state.2,
+                    count,
+                    ddof,
+                    StatisticalErrorContext::axis_lane(
+                        StatisticalOperation::WeightedStandardDeviation,
+                        axis.index(),
+                        lane,
+                    ),
+                )
+                .map(|value| value.sqrt())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Array::from_shape_vec(shape, values)
+            .expect("weighted standard-deviation lanes must match the output shape"))
     }
 
     fn kurtosis_with_policy(&self, policy: NumericPolicy) -> Result<A, StatisticalError>
@@ -739,15 +850,18 @@ where
     Ok(sum / A::from_usize(values.len()).expect("length must convert to A"))
 }
 
-fn collect_weight_pairs<A, D>(
+fn fold_weighted_pairs<A, D, R, F>(
     values: &ArrayRef<A, D>,
     weights: &ArrayRef<A, D>,
     policy: NumericPolicy,
     context: StatisticalErrorContext,
-) -> Result<Vec<(A, A)>, StatisticalError>
+    initial: R,
+    mut fold: F,
+) -> Result<(R, usize), StatisticalError>
 where
     A: Float,
     D: Dimension,
+    F: FnMut(R, A, A) -> R,
 {
     if values.shape() != weights.shape() {
         return Err(StatisticalError::ShapeMismatch {
@@ -757,32 +871,40 @@ where
         });
     }
 
-    values
+    let mut state = initial;
+    let mut count = 0;
+    for (index, (value, weight)) in values
         .iter()
         .copied()
         .zip(weights.iter().copied())
         .enumerate()
-        .try_fold(Vec::new(), |mut pairs, (index, (value, weight))| {
-            if let Some(pair) =
-                apply_numeric_policy_pair(value, weight, policy, context.with_index(index))?
-            {
-                pairs.push(pair);
-            }
-            Ok(pairs)
-        })
+    {
+        if let Some((value, weight)) =
+            apply_numeric_policy_pair(value, weight, policy, context.with_index(index))?
+        {
+            state = fold(state, value, weight);
+            count += 1;
+        }
+    }
+    Ok((state, count))
 }
 
-fn weighted_axis_values<A, D>(
+fn fold_weighted_axis<A, D, R, F>(
     values: &ArrayRef<A, D>,
     axis: Axis,
     weights: &ArrayRef<A, Ix1>,
     policy: NumericPolicy,
-    context: StatisticalErrorContext,
-) -> Result<Vec<Vec<(A, A)>>, StatisticalError>
+    operation: StatisticalOperation,
+    initial: R,
+    mut fold: F,
+) -> Result<Vec<(R, usize)>, StatisticalError>
 where
     A: Float,
     D: Dimension,
+    R: Clone,
+    F: FnMut(R, A, A) -> R,
 {
+    let context = StatisticalErrorContext::axis(operation, axis.index());
     if values.is_empty() {
         return Err(StatisticalError::EmptyInput { context });
     }
@@ -799,56 +921,56 @@ where
         .into_iter()
         .enumerate()
         .map(|(lane, values)| {
-            values
+            let context = StatisticalErrorContext::axis_lane(operation, axis.index(), lane);
+            let mut state = initial.clone();
+            let mut count = 0;
+            for (index, (value, weight)) in values
                 .iter()
                 .copied()
                 .zip(weights.iter().copied())
                 .enumerate()
-                .try_fold(Vec::new(), |mut pairs, (index, (value, weight))| {
-                    if let Some(pair) = apply_numeric_policy_pair(
-                        value,
-                        weight,
-                        policy,
-                        StatisticalErrorContext::axis_lane(context.operation, axis.index(), lane)
-                            .with_index(index),
-                    )? {
-                        pairs.push(pair);
-                    }
-                    Ok(pairs)
-                })
+            {
+                if let Some((value, weight)) =
+                    apply_numeric_policy_pair(value, weight, policy, context.with_index(index))?
+                {
+                    state = fold(state, value, weight);
+                    count += 1;
+                }
+            }
+            Ok((state, count))
         })
         .collect()
 }
 
-fn weighted_sum_values<A>(
-    pairs: &[(A, A)],
-    context: StatisticalErrorContext,
-) -> Result<A, StatisticalError>
+fn update_weighted_variance<A>((weight_sum, mean, sum): (A, A, A), value: A, weight: A) -> (A, A, A)
 where
     A: Float,
 {
-    if pairs.is_empty() {
-        return Err(StatisticalError::EmptyInput { context });
-    }
-    Ok(pairs
-        .iter()
-        .copied()
-        .fold(A::zero(), |sum, (value, weight)| sum + value * weight))
+    let next_weight_sum = weight_sum + weight;
+    let value_minus_mean = value - mean;
+    let next_mean = mean + (weight / next_weight_sum) * value_minus_mean;
+    let next_sum = sum + weight * value_minus_mean * (value - next_mean);
+    (next_weight_sum, next_mean, next_sum)
 }
 
-fn weighted_mean_values<A>(
-    pairs: &[(A, A)],
+fn weighted_variance_state<A>(
+    weight_sum: A,
+    _mean: A,
+    sum: A,
+    count: usize,
+    ddof: A,
     context: StatisticalErrorContext,
 ) -> Result<A, StatisticalError>
 where
     A: Float,
 {
-    let weighted_sum = weighted_sum_values(pairs, context)?;
-    let weight_sum = pairs
-        .iter()
-        .copied()
-        .fold(A::zero(), |sum, (_, weight)| sum + weight);
-    Ok(weighted_sum / weight_sum)
+    if count == 0 {
+        return Err(StatisticalError::EmptyInput { context });
+    }
+    if ddof.is_nan() || ddof < A::zero() || ddof > A::one() {
+        return Err(StatisticalError::InvalidDegreesOfFreedom { context });
+    }
+    Ok(sum / (weight_sum - ddof))
 }
 
 fn moments_values<A>(
@@ -914,35 +1036,6 @@ where
             Ok(central_moments)
         }
     }
-}
-
-fn weighted_variance_values<A>(
-    pairs: &[(A, A)],
-    ddof: A,
-    context: StatisticalErrorContext,
-) -> Result<A, StatisticalError>
-where
-    A: Float + FromPrimitive,
-{
-    if pairs.is_empty() {
-        return Err(StatisticalError::EmptyInput { context });
-    }
-    let zero = A::zero();
-    let one = A::one();
-    if ddof < zero || ddof > one {
-        return Err(StatisticalError::InvalidDegreesOfFreedom { context });
-    }
-
-    let mut weight_sum = zero;
-    let mut mean = zero;
-    let mut sum = zero;
-    for &(value, weight) in pairs {
-        weight_sum = weight_sum + weight;
-        let value_minus_mean = value - mean;
-        mean = mean + (weight / weight_sum) * value_minus_mean;
-        sum = sum + weight * value_minus_mean * (value - mean);
-    }
-    Ok(sum / (weight_sum - ddof))
 }
 
 /// Private function for `weighted_var` without conditions and asserts.

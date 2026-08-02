@@ -166,13 +166,43 @@ where
     A: Float,
     I: IntoIterator<Item = A>,
 {
-    values
-        .into_iter()
-        .enumerate()
-        .try_fold(Vec::new(), |mut collected, (index, value)| {
-            if let Some(value) = apply_numeric_policy(value, policy, context.with_index(index))? {
-                collected.push(value);
-            }
-            Ok(collected)
-        })
+    let values = values.into_iter();
+    let (lower_bound, upper_bound) = values.size_hint();
+    let mut collected = Vec::with_capacity(upper_bound.unwrap_or(lower_bound));
+
+    for (index, value) in values.enumerate() {
+        if let Some(value) = apply_numeric_policy(value, policy, context.with_index(index))? {
+            collected.push(value);
+        }
+    }
+
+    Ok(collected)
+}
+
+/// Folds values after applying the shared policy without materializing the
+/// retained values. The returned count is the number of values included in the
+/// calculation after omission.
+pub(crate) fn fold_with_numeric_policy<A, I, R, F>(
+    values: I,
+    policy: NumericPolicy,
+    context: StatisticalErrorContext,
+    initial: R,
+    mut fold: F,
+) -> Result<(R, usize), StatisticalError>
+where
+    A: Float,
+    I: IntoIterator<Item = A>,
+    F: FnMut(R, A) -> R,
+{
+    let mut state = initial;
+    let mut count = 0;
+
+    for (index, value) in values.into_iter().enumerate() {
+        if let Some(value) = apply_numeric_policy(value, policy, context.with_index(index))? {
+            state = fold(state, value);
+            count += 1;
+        }
+    }
+
+    Ok((state, count))
 }

@@ -365,38 +365,36 @@ where
         return Ok(Array2::zeros((0, n_observations)));
     }
 
-    let mut filtered = vec![Vec::new(); n_variables];
+    if policy == NumericPolicy::propagate() {
+        return Ok(data.to_owned());
+    }
+
+    let mut retained_observations = Vec::with_capacity(n_observations);
     for observation in 0..n_observations {
-        let mut values = Vec::with_capacity(n_variables);
         let mut include = true;
         for variable in 0..n_variables {
             let context =
                 StatisticalErrorContext::axis_lane(operation, 1, variable).with_index(observation);
             match apply_numeric_policy(data[[variable, observation]], policy, context)? {
-                Some(value) => values.push(value),
+                Some(_) => {}
                 None => {
                     include = false;
-                    values.push(A::zero());
                 }
             }
         }
         if include {
-            for variable in 0..n_variables {
-                filtered[variable].push(values[variable]);
-            }
+            retained_observations.push(observation);
         }
     }
 
-    let retained = filtered[0].len();
+    let retained = retained_observations.len();
     if retained == 0 {
         return Err(StatisticalError::EmptyInput { context });
     }
-    let values = filtered
-        .into_iter()
-        .flat_map(|row| row.into_iter())
-        .collect();
-    Ok(Array2::from_shape_vec((n_variables, retained), values)
-        .expect("filtered covariance rows must have equal lengths"))
+    Ok(Array2::from_shape_fn(
+        (n_variables, retained),
+        |(variable, index)| data[[variable, retained_observations[index]]],
+    ))
 }
 
 fn covariance_with_policy<A>(
@@ -412,7 +410,7 @@ where
     let filtered = policy_matrix(data, policy, operation)?;
     let (n_variables, n_observations) = filtered.dim();
     let n_observations_as_a = A::from_usize(n_observations).expect("length must convert to A");
-    if ddof < A::zero() || ddof >= n_observations_as_a {
+    if ddof.is_nan() || ddof < A::zero() || ddof >= n_observations_as_a {
         return Err(StatisticalError::InvalidDegreesOfFreedom { context });
     }
     if n_variables == 0 {
