@@ -1,8 +1,9 @@
 use approx::assert_abs_diff_eq;
 use ndarray::{array, Axis};
 use ndarray_stats::{
-    errors::{NonFiniteValue, SummaryStatisticsError},
-    InfinityPolicy, MissingDataPolicy, NumericPolicy, SummaryStatisticsExt,
+    errors::{NonFiniteValue, StatisticalError, StatisticalErrorContext, StatisticalOperation},
+    policies::{InfinityPolicy, MissingDataPolicy, NumericPolicy},
+    SummaryStatisticsExt,
 };
 
 #[test]
@@ -41,7 +42,9 @@ fn omission_of_every_value_is_an_empty_input() {
 
     assert_eq!(
         data.descriptive_statistics_with_policy(NumericPolicy::omit_missing()),
-        Err(SummaryStatisticsError::EmptyInput)
+        Err(StatisticalError::EmptyInput {
+            context: StatisticalErrorContext::new(StatisticalOperation::DescriptiveStatistics),
+        })
     );
 }
 
@@ -51,7 +54,13 @@ fn omission_of_every_value_in_one_axis_lane_is_an_empty_input() {
 
     assert_eq!(
         data.descriptive_statistics_axis_with_policy(Axis(1), NumericPolicy::omit_missing()),
-        Err(SummaryStatisticsError::EmptyInput)
+        Err(StatisticalError::EmptyInput {
+            context: StatisticalErrorContext::axis_lane(
+                StatisticalOperation::DescriptiveStatistics,
+                1,
+                1,
+            ),
+        })
     );
 }
 
@@ -77,8 +86,9 @@ fn reject_policy_reports_nan_and_infinity() {
     let nan_result = array![1.0, f64::NAN].descriptive_statistics_with_policy(reject_nan);
     assert_eq!(
         nan_result,
-        Err(SummaryStatisticsError::NonFiniteValue {
-            index: 1,
+        Err(StatisticalError::NonFiniteValue {
+            context: StatisticalErrorContext::new(StatisticalOperation::DescriptiveStatistics)
+                .with_index(1),
             value: NonFiniteValue::Nan,
         })
     );
@@ -87,8 +97,9 @@ fn reject_policy_reports_nan_and_infinity() {
         .descriptive_statistics_with_policy(NumericPolicy::reject_non_finite());
     assert_eq!(
         infinity_result,
-        Err(SummaryStatisticsError::NonFiniteValue {
-            index: 1,
+        Err(StatisticalError::NonFiniteValue {
+            context: StatisticalErrorContext::new(StatisticalOperation::DescriptiveStatistics)
+                .with_index(1),
             value: NonFiniteValue::NegativeInfinity,
         })
     );
@@ -100,6 +111,9 @@ fn default_policy_preserves_existing_nan_behavior() {
 
     assert_eq!(
         data.descriptive_statistics_with_policy(NumericPolicy::default()),
-        data.descriptive_statistics()
+        Err(StatisticalError::UndefinedOrder {
+            context: StatisticalErrorContext::new(StatisticalOperation::DescriptiveStatistics)
+                .with_index(1),
+        })
     );
 }

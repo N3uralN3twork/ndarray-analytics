@@ -1,6 +1,7 @@
-use crate::errors::NonFiniteValue;
-use crate::errors::SummaryStatisticsError;
-use crate::policies::{InfinityPolicy, MissingDataPolicy, NumericPolicy};
+use crate::errors::{
+    StatisticalError, StatisticalErrorContext, StatisticalOperation, SummaryStatisticsError,
+};
+use crate::policies::{apply_numeric_policy, NumericPolicy};
 use num_traits::{Float, FromPrimitive};
 use std::cmp::Ordering;
 
@@ -72,47 +73,39 @@ where
         self.sample_variance().sqrt()
     }
 
-    pub(super) fn from_iter<I>(values: I) -> Result<Self, SummaryStatisticsError>
-    where
-        I: IntoIterator<Item = A>,
-    {
-        Self::from_iter_with_policy(values, NumericPolicy::propagate())
-    }
-
-    pub(super) fn from_iter_with_policy<I>(
+    pub(super) fn from_iter<I>(
         values: I,
         policy: NumericPolicy,
     ) -> Result<Self, SummaryStatisticsError>
     where
         I: IntoIterator<Item = A>,
     {
+        Self::from_iter_with_context(
+            values,
+            policy,
+            StatisticalErrorContext::new(StatisticalOperation::DescriptiveStatistics),
+        )
+        .map_err(legacy_summary_error)
+    }
+
+    pub(super) fn from_iter_with_context<I>(
+        values: I,
+        policy: NumericPolicy,
+        context: StatisticalErrorContext,
+    ) -> Result<Self, StatisticalError>
+    where
+        I: IntoIterator<Item = A>,
+    {
         let mut accumulator: Option<Accumulator<A>> = None;
 
         for (index, value) in values.into_iter().enumerate() {
-            if value.is_nan() {
-                match policy.missing_data() {
-                    MissingDataPolicy::Propagate => {}
-                    MissingDataPolicy::Omit => continue,
-                    MissingDataPolicy::Reject => {
-                        return Err(SummaryStatisticsError::NonFiniteValue {
-                            index,
-                            value: NonFiniteValue::Nan,
-                        });
-                    }
-                }
-            } else if value.is_infinite() && policy.infinity() == InfinityPolicy::Reject {
-                return Err(SummaryStatisticsError::NonFiniteValue {
-                    index,
-                    value: if value > A::zero() {
-                        NonFiniteValue::PositiveInfinity
-                    } else {
-                        NonFiniteValue::NegativeInfinity
-                    },
-                });
-            }
+            let Some(value) = apply_numeric_policy(value, policy, context.with_index(index))?
+            else {
+                continue;
+            };
 
             if let Some(ref mut accumulator) = accumulator {
-                accumulator.update(value)?;
+                accumulator.update(value, context.with_index(index))?;
             } else {
                 accumulator = Some(Accumulator::new(value));
             }
@@ -120,11 +113,29 @@ where
 
         accumulator
             .map(Accumulator::finish)
-            .ok_or(SummaryStatisticsError::EmptyInput)
+            .ok_or(StatisticalError::EmptyInput { context })
     }
 
     fn from_usize(value: usize) -> A {
         A::from_usize(value).expect("Converting an observation count to `A` must not fail.")
+    }
+}
+
+fn legacy_summary_error(error: StatisticalError) -> SummaryStatisticsError {
+    match error {
+        StatisticalError::EmptyInput { .. } => SummaryStatisticsError::EmptyInput,
+        StatisticalError::NonFiniteValue { context, value } => {
+            SummaryStatisticsError::NonFiniteValue {
+                index: context.index.unwrap_or(0),
+                value,
+            }
+        }
+        StatisticalError::UndefinedOrder { .. } => SummaryStatisticsError::UndefinedOrder,
+        StatisticalError::ShapeMismatch { .. }
+        | StatisticalError::InvalidDegreesOfFreedom { .. }
+        | StatisticalError::InvalidDomain { .. } => {
+            unreachable!("descriptive summary cannot produce this error")
+        }
     }
 }
 
@@ -150,7 +161,11 @@ where
         }
     }
 
-    fn update(&mut self, value: A) -> Result<(), SummaryStatisticsError> {
+    fn update(
+        &mut self,
+        value: A,
+        context: StatisticalErrorContext,
+    ) -> Result<(), StatisticalError> {
         self.count += 1;
         let count = DescriptiveStatistics::<A>::from_usize(self.count);
         let delta = value - self.mean;
@@ -160,12 +175,12 @@ where
         match value.partial_cmp(&self.min) {
             Some(Ordering::Less) => self.min = value,
             Some(_) => {}
-            None => return Err(SummaryStatisticsError::UndefinedOrder),
+            None => return Err(StatisticalError::UndefinedOrder { context }),
         }
         match value.partial_cmp(&self.max) {
             Some(Ordering::Greater) => self.max = value,
             Some(_) => {}
-            None => return Err(SummaryStatisticsError::UndefinedOrder),
+            None => return Err(StatisticalError::UndefinedOrder { context }),
         }
 
         Ok(())

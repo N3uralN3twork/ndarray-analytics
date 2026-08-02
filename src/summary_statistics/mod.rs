@@ -1,5 +1,5 @@
 //! Summary statistics (e.g. mean, variance, etc.).
-use crate::errors::{EmptyInput, MultiInputError, SummaryStatisticsError};
+use crate::errors::{EmptyInput, MultiInputError, StatisticalError, SummaryStatisticsError};
 use crate::policies::NumericPolicy;
 use ndarray::{Array, ArrayRef, Axis, Dimension, Ix1, RemoveAxis};
 use num_traits::{Float, FromPrimitive, Zero};
@@ -15,20 +15,58 @@ pub trait SummaryStatisticsExt<A, D>
 where
     D: Dimension,
 {
-    /// Returns a fused descriptive-statistics summary of all elements in the array.
+    /// Returns a fused descriptive-statistics summary of all elements in the
+    /// array using the historical propagate behavior.
     ///
-    /// If the array is empty, `SummaryStatisticsError::EmptyInput` is returned.
-    /// If a required minimum or maximum comparison has undefined ordering,
-    /// `SummaryStatisticsError::UndefinedOrder` is returned.
+    /// Use [`Self::descriptive_statistics_with_policy`] with
+    /// [`NumericPolicy::omit_missing`] for explicit omission semantics.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::array;
+    /// use ndarray_stats::{policies::NumericPolicy, SummaryStatisticsExt};
+    ///
+    /// let summary = array![1.0, f64::NAN, 3.0]
+    ///     .descriptive_statistics_with_policy(NumericPolicy::omit_missing())
+    ///     .unwrap();
+    /// assert_eq!(summary.count(), 2);
+    /// assert_eq!(summary.mean(), 2.0);
+    /// ```
     fn descriptive_statistics(&self) -> Result<DescriptiveStatistics<A>, SummaryStatisticsError>
     where
         A: Float + FromPrimitive;
 
-    /// Returns a descriptive-statistics summary for every lane along `axis`.
+    /// Returns a fused descriptive-statistics summary under an explicit
+    /// [`NumericPolicy`]. Policy-aware methods use the shared
+    /// [`StatisticalError`] model.
+    fn descriptive_statistics_with_policy(
+        &self,
+        policy: NumericPolicy,
+    ) -> Result<DescriptiveStatistics<A>, StatisticalError>
+    where
+        A: Float + FromPrimitive;
+
+    /// Returns a descriptive-statistics summary for every lane along `axis`
+    /// using the historical propagate behavior.
     ///
     /// The returned array has the input shape with `axis` removed. The method
     /// panics if `axis` is out of bounds and returns the first summary error
-    /// encountered while processing the lanes.
+    /// Use [`Self::descriptive_statistics_axis_with_policy`] for explicit
+    /// omission or rejection semantics.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::{array, Axis};
+    /// use ndarray_stats::{policies::NumericPolicy, SummaryStatisticsExt};
+    ///
+    /// let summaries = array![[1.0, f64::NAN, 3.0], [4.0, 5.0, 6.0]]
+    ///     .descriptive_statistics_axis_with_policy(Axis(1), NumericPolicy::omit_missing())
+    ///     .unwrap();
+    /// assert_eq!(summaries[0].count(), 2);
+    /// assert_eq!(summaries[0].mean(), 2.0);
+    /// ```
     fn descriptive_statistics_axis(
         &self,
         axis: Axis,
@@ -37,47 +75,14 @@ where
         A: Float + FromPrimitive,
         D: RemoveAxis;
 
-    /// Returns a fused descriptive-statistics summary using an explicit
-    /// missing-data and infinity policy.
-    ///
-    /// [`NumericPolicy::propagate`] preserves the behavior of
-    /// [`descriptive_statistics`](Self::descriptive_statistics). Use
-    /// [`NumericPolicy::omit_missing`] to omit NaN values. Infinity is not
-    /// treated as missing: it is propagated by that policy and can instead be
-    /// rejected with [`NumericPolicy::reject_non_finite`]. If omission removes
-    /// every value, `SummaryStatisticsError::EmptyInput` is returned.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use ndarray::array;
-    /// use ndarray_stats::{NumericPolicy, SummaryStatisticsExt};
-    ///
-    /// let summary = array![1.0, f64::NAN, 3.0]
-    ///     .descriptive_statistics_with_policy(NumericPolicy::omit_missing())
-    ///     .unwrap();
-    /// assert_eq!(summary.count(), 2);
-    /// assert_eq!(summary.mean(), 2.0);
-    /// ```
-    fn descriptive_statistics_with_policy(
-        &self,
-        policy: NumericPolicy,
-    ) -> Result<DescriptiveStatistics<A>, SummaryStatisticsError>
-    where
-        A: Float + FromPrimitive;
-
-    /// Returns a descriptive-statistics summary for every lane along `axis`
-    /// using an explicit missing-data and infinity policy.
-    ///
-    /// The returned array has the input shape with `axis` removed. Omission is
-    /// applied independently to each lane. If any lane is empty after
-    /// omission, `SummaryStatisticsError::EmptyInput` is returned because the
-    /// current summary result type cannot represent an absent lane.
+    /// Returns summaries for every lane along `axis` under an explicit
+    /// [`NumericPolicy`]. An omitted lane still returns the legacy empty-input
+    /// error; a per-lane diagnostic result is deferred as an API decision.
     fn descriptive_statistics_axis_with_policy(
         &self,
         axis: Axis,
         policy: NumericPolicy,
-    ) -> Result<Array<DescriptiveStatistics<A>, D::Smaller>, SummaryStatisticsError>
+    ) -> Result<Array<DescriptiveStatistics<A>, D::Smaller>, StatisticalError>
     where
         A: Float + FromPrimitive,
         D: RemoveAxis;
@@ -119,7 +124,7 @@ where
     /// * `MultiInputError::EmptyInput` if `self` is empty
     /// * `MultiInputError::ShapeMismatch` if `self` and `weights` don't have the same shape
     ///
-    /// [`arithmetic weighted mean`] https://en.wikipedia.org/wiki/Weighted_arithmetic_mean
+    /// [`arithmetic weighted mean`] <https://en.wikipedia.org/wiki/Weighted_arithmetic_mean>
     fn weighted_mean(&self, weights: &Self) -> Result<A, MultiInputError>
     where
         A: Copy + Div<Output = A> + Mul<Output = A> + Zero;
@@ -160,7 +165,7 @@ where
     /// * `MultiInputError::EmptyInput` if `self` is empty
     /// * `MultiInputError::ShapeMismatch` if `self` length along axis is not equal to `weights` length
     ///
-    /// [`arithmetic weighted mean`] https://en.wikipedia.org/wiki/Weighted_arithmetic_mean
+    /// [`arithmetic weighted mean`] <https://en.wikipedia.org/wiki/Weighted_arithmetic_mean>
     fn weighted_mean_axis(
         &self,
         axis: Axis,
@@ -463,6 +468,154 @@ where
     /// [central moments]: https://en.wikipedia.org/wiki/Central_moment
     /// [central moment]: #tymethod.central_moment
     fn central_moments(&self, order: u16) -> Result<Vec<A>, EmptyInput>
+    where
+        A: Float + FromPrimitive;
+
+    /// Policy-aware arithmetic mean.
+    fn mean_with_policy(&self, policy: NumericPolicy) -> Result<A, StatisticalError>
+    where
+        A: Float + FromPrimitive;
+
+    /// Policy-aware weighted mean and weighted sum.
+    fn weighted_mean_with_policy(
+        &self,
+        weights: &Self,
+        policy: NumericPolicy,
+    ) -> Result<A, StatisticalError>
+    where
+        A: Float + FromPrimitive;
+
+    fn weighted_sum_with_policy(
+        &self,
+        weights: &Self,
+        policy: NumericPolicy,
+    ) -> Result<A, StatisticalError>
+    where
+        A: Float + FromPrimitive;
+
+    /// Policy-aware weighted reductions along an axis.
+    fn weighted_mean_axis_with_policy(
+        &self,
+        axis: Axis,
+        weights: &ArrayRef<A, Ix1>,
+        policy: NumericPolicy,
+    ) -> Result<Array<A, D::Smaller>, StatisticalError>
+    where
+        A: Float + FromPrimitive,
+        D: RemoveAxis;
+
+    fn weighted_sum_axis_with_policy(
+        &self,
+        axis: Axis,
+        weights: &ArrayRef<A, Ix1>,
+        policy: NumericPolicy,
+    ) -> Result<Array<A, D::Smaller>, StatisticalError>
+    where
+        A: Float + FromPrimitive,
+        D: RemoveAxis;
+
+    /// Policy-aware scalar summaries and moments.
+    fn harmonic_mean_with_policy(&self, policy: NumericPolicy) -> Result<A, StatisticalError>
+    where
+        A: Float + FromPrimitive;
+
+    fn geometric_mean_with_policy(&self, policy: NumericPolicy) -> Result<A, StatisticalError>
+    where
+        A: Float + FromPrimitive;
+
+    fn raw_moment_with_policy(
+        &self,
+        order: u16,
+        policy: NumericPolicy,
+    ) -> Result<A, StatisticalError>
+    where
+        A: Float + FromPrimitive;
+
+    fn raw_moments_with_policy(
+        &self,
+        order: u16,
+        policy: NumericPolicy,
+    ) -> Result<Vec<A>, StatisticalError>
+    where
+        A: Float + FromPrimitive;
+
+    fn standardized_moment_with_policy(
+        &self,
+        order: u16,
+        policy: NumericPolicy,
+    ) -> Result<A, StatisticalError>
+    where
+        A: Float + FromPrimitive;
+
+    fn standardized_moments_with_policy(
+        &self,
+        order: u16,
+        policy: NumericPolicy,
+    ) -> Result<Vec<A>, StatisticalError>
+    where
+        A: Float + FromPrimitive;
+
+    fn central_moment_with_policy(
+        &self,
+        order: u16,
+        policy: NumericPolicy,
+    ) -> Result<A, StatisticalError>
+    where
+        A: Float + FromPrimitive;
+
+    fn central_moments_with_policy(
+        &self,
+        order: u16,
+        policy: NumericPolicy,
+    ) -> Result<Vec<A>, StatisticalError>
+    where
+        A: Float + FromPrimitive;
+
+    fn weighted_var_with_policy(
+        &self,
+        weights: &Self,
+        ddof: A,
+        policy: NumericPolicy,
+    ) -> Result<A, StatisticalError>
+    where
+        A: Float + FromPrimitive;
+
+    fn weighted_std_with_policy(
+        &self,
+        weights: &Self,
+        ddof: A,
+        policy: NumericPolicy,
+    ) -> Result<A, StatisticalError>
+    where
+        A: Float + FromPrimitive;
+
+    fn weighted_var_axis_with_policy(
+        &self,
+        axis: Axis,
+        weights: &ArrayRef<A, Ix1>,
+        ddof: A,
+        policy: NumericPolicy,
+    ) -> Result<Array<A, D::Smaller>, StatisticalError>
+    where
+        A: Float + FromPrimitive,
+        D: RemoveAxis;
+
+    fn weighted_std_axis_with_policy(
+        &self,
+        axis: Axis,
+        weights: &ArrayRef<A, Ix1>,
+        ddof: A,
+        policy: NumericPolicy,
+    ) -> Result<Array<A, D::Smaller>, StatisticalError>
+    where
+        A: Float + FromPrimitive,
+        D: RemoveAxis;
+
+    fn kurtosis_with_policy(&self, policy: NumericPolicy) -> Result<A, StatisticalError>
+    where
+        A: Float + FromPrimitive;
+
+    fn skewness_with_policy(&self, policy: NumericPolicy) -> Result<A, StatisticalError>
     where
         A: Float + FromPrimitive;
 

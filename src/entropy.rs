@@ -1,5 +1,9 @@
 //! Information theory (e.g. entropy, KL divergence, etc.).
-use crate::errors::{EmptyInput, MultiInputError, ShapeMismatch};
+use crate::errors::{
+    EmptyInput, MultiInputError, ShapeMismatch, StatisticalError, StatisticalErrorContext,
+    StatisticalOperation,
+};
+use crate::policies::{apply_numeric_policy_pair, collect_with_numeric_policy, NumericPolicy};
 use ndarray::{Array, ArrayRef, Dimension, Zip};
 use num_traits::Float;
 
@@ -118,6 +122,29 @@ where
     where
         A: Float;
 
+    /// Policy-aware entropy using the shared missing/non-finite contract.
+    fn entropy_with_policy(&self, policy: NumericPolicy) -> Result<A, StatisticalError>
+    where
+        A: Float;
+
+    /// Policy-aware KL divergence. Missing pairs are omitted together.
+    fn kl_divergence_with_policy(
+        &self,
+        q: &ArrayRef<A, D>,
+        policy: NumericPolicy,
+    ) -> Result<A, StatisticalError>
+    where
+        A: Float;
+
+    /// Policy-aware cross entropy. Missing pairs are omitted together.
+    fn cross_entropy_with_policy(
+        &self,
+        q: &ArrayRef<A, D>,
+        policy: NumericPolicy,
+    ) -> Result<A, StatisticalError>
+    where
+        A: Float;
+
     private_decl! {}
 }
 
@@ -209,7 +236,100 @@ where
         Ok(cross_entropy)
     }
 
+    fn entropy_with_policy(&self, policy: NumericPolicy) -> Result<A, StatisticalError>
+    where
+        A: Float,
+    {
+        let context = StatisticalErrorContext::new(StatisticalOperation::Entropy);
+        let values = collect_with_numeric_policy(self.iter().copied(), policy, context)?;
+        if values.is_empty() {
+            return Err(StatisticalError::EmptyInput { context });
+        }
+        Ok(-values.iter().copied().fold(A::zero(), |sum, value| {
+            if value == A::zero() {
+                sum
+            } else {
+                sum + value * value.ln()
+            }
+        }))
+    }
+
+    fn kl_divergence_with_policy(
+        &self,
+        q: &ArrayRef<A, D>,
+        policy: NumericPolicy,
+    ) -> Result<A, StatisticalError>
+    where
+        A: Float,
+    {
+        let context = StatisticalErrorContext::new(StatisticalOperation::KLDivergence);
+        let pairs = collect_policy_pairs(self, q, policy, context)?;
+        if pairs.is_empty() {
+            return Err(StatisticalError::EmptyInput { context });
+        }
+        Ok(-pairs.iter().copied().fold(A::zero(), |sum, (p, q)| {
+            if p == A::zero() {
+                sum
+            } else {
+                sum + p * (q / p).ln()
+            }
+        }))
+    }
+
+    fn cross_entropy_with_policy(
+        &self,
+        q: &ArrayRef<A, D>,
+        policy: NumericPolicy,
+    ) -> Result<A, StatisticalError>
+    where
+        A: Float,
+    {
+        let context = StatisticalErrorContext::new(StatisticalOperation::CrossEntropy);
+        let pairs = collect_policy_pairs(self, q, policy, context)?;
+        if pairs.is_empty() {
+            return Err(StatisticalError::EmptyInput { context });
+        }
+        Ok(-pairs.iter().copied().fold(A::zero(), |sum, (p, q)| {
+            if p == A::zero() {
+                sum
+            } else {
+                sum + p * q.ln()
+            }
+        }))
+    }
+
     private_impl! {}
+}
+
+fn collect_policy_pairs<A, D>(
+    p: &ArrayRef<A, D>,
+    q: &ArrayRef<A, D>,
+    policy: NumericPolicy,
+    context: StatisticalErrorContext,
+) -> Result<Vec<(A, A)>, StatisticalError>
+where
+    A: Float,
+    D: Dimension,
+{
+    if p.shape() != q.shape() {
+        return Err(StatisticalError::ShapeMismatch {
+            context,
+            first_shape: p.shape().to_vec(),
+            second_shape: q.shape().to_vec(),
+        });
+    }
+
+    p.iter()
+        .copied()
+        .zip(q.iter().copied())
+        .enumerate()
+        .try_fold(Vec::new(), |mut pairs, (index, (p, q))| {
+            if let Some(pair) = apply_numeric_policy_pair(p, q, policy, context.with_index(index))?
+            {
+                pairs.push(pair);
+            }
+            Ok(pairs)
+        })
 }
 
 #[cfg(test)]

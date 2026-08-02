@@ -10,10 +10,11 @@
 //! - [measures of deviation] (count equal, L1, L2 distances, mean squared err etc.)
 //! - [histogram computation].
 //!
-//! Numeric policy-aware summary methods are available through
-//! [`MissingDataPolicy`], [`InfinityPolicy`], and [`NumericPolicy`]. Existing
-//! methods preserve their compatibility behavior, while omission can be
-//! requested explicitly with `NumericPolicy::omit_missing()`.
+//! Numeric policy-aware methods are available through
+//! [`policies::MissingDataPolicy`], [`policies::InfinityPolicy`], and the
+//! canonical [`policies::NumericPolicy`] path. Existing methods preserve
+//! their compatibility behavior; policy-aware counterparts use a
+//! `_with_policy` suffix and the shared [`errors::StatisticalError`] model.
 //!
 //! Please feel free to contribute new functionality! A roadmap can be found [here].
 //!
@@ -39,7 +40,9 @@ pub use crate::deviation::DeviationExt;
 pub use crate::entropy::EntropyExt;
 pub use crate::histogram::HistogramExt;
 pub use crate::maybe_nan::{MaybeNan, MaybeNanExt};
-pub use crate::policies::{InfinityPolicy, MissingDataPolicy, NumericPolicy};
+#[doc(hidden)]
+pub use crate::policies::NumericPolicy;
+pub use crate::policies::{InfinityPolicy, MissingDataPolicy};
 pub use crate::quantile::{interpolate, Quantile1dExt, QuantileExt};
 pub use crate::sort::Sort1dExt;
 pub use crate::summary_statistics::{DescriptiveStatistics, SummaryStatisticsExt};

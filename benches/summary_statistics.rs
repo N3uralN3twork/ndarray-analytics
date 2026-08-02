@@ -4,7 +4,9 @@ use criterion::{
 use ndarray::prelude::*;
 use ndarray_rand::rand_distr::Uniform;
 use ndarray_rand::RandomExt;
-use ndarray_stats::{DescriptiveStatistics, QuantileExt, SummaryStatisticsExt};
+use ndarray_stats::{
+    policies::NumericPolicy, DescriptiveStatistics, QuantileExt, SummaryStatisticsExt,
+};
 
 mod common;
 
@@ -77,7 +79,10 @@ fn descriptive_statistics(c: &mut Criterion) {
 
         group.bench_with_input(format!("fused/{len}"), &data, |b, data| {
             b.iter(|| {
-                let summary = black_box(data.descriptive_statistics().unwrap());
+                let summary = black_box(
+                    data.descriptive_statistics_with_policy(NumericPolicy::default())
+                        .unwrap(),
+                );
                 black_box(score_f64(&summary));
             })
         });
@@ -113,7 +118,10 @@ fn descriptive_statistics_axis(c: &mut Criterion) {
 
         group.bench_with_input(format!("fused_axis0/{len}"), &data, |b, data| {
             b.iter(|| {
-                let summaries = black_box(data.descriptive_statistics_axis(Axis(0)).unwrap());
+                let summaries = black_box(
+                    data.descriptive_statistics_axis_with_policy(Axis(0), NumericPolicy::default())
+                        .unwrap(),
+                );
                 let score = summaries.iter().map(score_f64).sum::<f64>();
                 black_box(score);
             })
@@ -127,7 +135,10 @@ fn descriptive_statistics_axis(c: &mut Criterion) {
 
         group.bench_with_input(format!("fused_axis1/{len}"), &data, |b, data| {
             b.iter(|| {
-                let summaries = black_box(data.descriptive_statistics_axis(Axis(1)).unwrap());
+                let summaries = black_box(
+                    data.descriptive_statistics_axis_with_policy(Axis(1), NumericPolicy::default())
+                        .unwrap(),
+                );
                 let score = summaries.iter().map(score_f64).sum::<f64>();
                 black_box(score);
             })
@@ -152,7 +163,10 @@ fn descriptive_statistics_f32(c: &mut Criterion) {
         group.bench_function(format!("fused/{len}"), |b| {
             let data: Array1<f32> = Array::random(len, Uniform::new(0.0, 1.0).unwrap());
             b.iter(|| {
-                let summary = black_box(data.descriptive_statistics().unwrap());
+                let summary = black_box(
+                    data.descriptive_statistics_with_policy(NumericPolicy::default())
+                        .unwrap(),
+                );
                 black_box(score_f32(&summary));
             })
         });

@@ -1,7 +1,8 @@
 //! Shared policies for missing and non-finite numeric values.
 //!
-//! The initial policy surface is used by the policy-aware descriptive-summary
-//! methods. It deliberately keeps missingness and infinity separate:
+//! The policy surface is shared by policy-aware summary, covariance,
+//! correlation, entropy, and deviation methods. It deliberately keeps
+//! missingness and infinity separate:
 //!
 //! | Input | Policy | Result |
 //! | --- | --- | --- |
@@ -15,15 +16,19 @@
 //! No policy imputes, clips, or silently converts a value. In particular,
 //! omission means omission of `NaN` values only; use [`InfinityPolicy::Reject`]
 //! when a finite-only calculation is required. Boolean mask workflows and
-//! pairwise/listwise deletion for multivariate operations remain follow-up
-//! API work, while the existing `*_skipnan` methods remain available for
-//! compatibility.
+//! Policy-aware two-input operations omit pairs together, and covariance and
+//! correlation use listwise omission across variables. Mask-based workflows
+//! remain follow-up API work, while the existing `*_skipnan` methods remain
+//! available for compatibility.
 //!
 //! A finite input is accepted, but finite inputs do not guarantee a finite
 //! result: arithmetic can overflow or become indeterminate, and those results
 //! follow the operation's floating-point semantics. `Propagate` means that no
 //! value filtering occurs; for an order-dependent result, a NaN can therefore
 //! produce the existing `UndefinedOrder` error rather than a scalar result.
+
+use crate::errors::{NonFiniteValue, StatisticalError, StatisticalErrorContext};
+use num_traits::Float;
 
 /// Controls how `NaN` values are handled when they represent missing data.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -101,4 +106,73 @@ impl Default for NumericPolicy {
     fn default() -> Self {
         Self::propagate()
     }
+}
+
+/// Applies the shared numeric policy to one value.
+pub(crate) fn apply_numeric_policy<A: Float>(
+    value: A,
+    policy: NumericPolicy,
+    context: StatisticalErrorContext,
+) -> Result<Option<A>, StatisticalError> {
+    if value.is_nan() {
+        return match policy.missing_data() {
+            MissingDataPolicy::Propagate => Ok(Some(value)),
+            MissingDataPolicy::Omit => Ok(None), // * Collection helpers interpret None as “do not include this value”
+            MissingDataPolicy::Reject => Err(StatisticalError::NonFiniteValue {
+                context,
+                value: NonFiniteValue::Nan,
+            }),
+        };
+    }
+
+    if value.is_infinite() && policy.infinity() == InfinityPolicy::Reject {
+        return Err(StatisticalError::NonFiniteValue {
+            context,
+            value: if value > A::zero() {
+                NonFiniteValue::PositiveInfinity
+            } else {
+                NonFiniteValue::NegativeInfinity
+            },
+        });
+    }
+
+    Ok(Some(value))
+}
+
+/// Applies the shared policy to a pair of values, omitting the pair when one
+/// of its values is omitted as missing.
+pub(crate) fn apply_numeric_policy_pair<A: Float>(
+    first: A,
+    second: A,
+    policy: NumericPolicy,
+    context: StatisticalErrorContext,
+) -> Result<Option<(A, A)>, StatisticalError> {
+    let first = apply_numeric_policy(first, policy, context)?;
+    let second = apply_numeric_policy(second, policy, context)?;
+    match (first, second) {
+        (Some(first), Some(second)) => Ok(Some((first, second))),
+        _ => Ok(None),
+    }
+}
+
+/// Collects values after applying the shared policy while retaining the
+/// original iterator index in any error context.
+pub(crate) fn collect_with_numeric_policy<A, I>(
+    values: I,
+    policy: NumericPolicy,
+    context: StatisticalErrorContext,
+) -> Result<Vec<A>, StatisticalError>
+where
+    A: Float,
+    I: IntoIterator<Item = A>,
+{
+    values
+        .into_iter()
+        .enumerate()
+        .try_fold(Vec::new(), |mut collected, (index, value)| {
+            if let Some(value) = apply_numeric_policy(value, policy, context.with_index(index))? {
+                collected.push(value);
+            }
+            Ok(collected)
+        })
 }
