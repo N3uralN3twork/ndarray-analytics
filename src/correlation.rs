@@ -1,4 +1,5 @@
-use crate::errors::EmptyInput;
+use crate::errors::{EmptyInput, StatisticalError, StatisticalErrorContext, StatisticalOperation};
+use crate::policies::{apply_numeric_policy, NumericPolicy};
 use ndarray::prelude::*;
 use num_traits::{Float, FromPrimitive};
 use std::cmp::Ordering;
@@ -159,6 +160,36 @@ pub trait CorrelationExt<A> {
     where
         A: Float + FromPrimitive;
 
+    /// Policy-aware covariance. Missing observations are omitted listwise:
+    /// an observation is retained only when every variable has a usable value.
+    fn cov_with_policy(
+        &self,
+        ddof: A,
+        policy: NumericPolicy,
+    ) -> Result<Array2<A>, StatisticalError>
+    where
+        A: Float + FromPrimitive;
+
+    /// Policy-aware Pearson correlation using the rows-as-variables,
+    /// columns-as-observations convention of [`cov_with_policy`](Self::cov_with_policy).
+    fn pearson_correlation_with_policy(
+        &self,
+        policy: NumericPolicy,
+    ) -> Result<Array2<A>, StatisticalError>
+    where
+        A: Float + FromPrimitive;
+
+    fn spearman_correlation_with_policy(
+        &self,
+        policy: NumericPolicy,
+    ) -> Result<Array2<A>, StatisticalError>
+    where
+        A: Float + FromPrimitive;
+
+    fn kendall_tau_with_policy(&self, policy: NumericPolicy) -> Result<Array2<A>, StatisticalError>
+    where
+        A: Float + FromPrimitive;
+
     private_decl! {}
 }
 
@@ -241,7 +272,158 @@ impl<A: 'static> CorrelationExt<A> for ArrayRef2<A> {
         Ok(result)
     }
 
+    fn cov_with_policy(&self, ddof: A, policy: NumericPolicy) -> Result<Array2<A>, StatisticalError>
+    where
+        A: Float + FromPrimitive,
+    {
+        covariance_with_policy(self, ddof, policy, StatisticalOperation::Covariance)
+    }
+
+    fn pearson_correlation_with_policy(
+        &self,
+        policy: NumericPolicy,
+    ) -> Result<Array2<A>, StatisticalError>
+    where
+        A: Float + FromPrimitive,
+    {
+        let context = StatisticalErrorContext::new(StatisticalOperation::PearsonCorrelation);
+        let (n_variables, n_observations) = self.dim();
+        if n_variables == 0 || n_observations == 0 {
+            return Err(StatisticalError::EmptyInput { context });
+        }
+        let covariance = covariance_with_policy(
+            self,
+            A::zero(),
+            policy,
+            StatisticalOperation::PearsonCorrelation,
+        )?;
+        let standard_deviations =
+            Array1::from_iter((0..n_variables).map(|index| covariance[[index, index]].sqrt()));
+        let std_matrix = standard_deviations
+            .view()
+            .insert_axis(Axis(1))
+            .dot(&standard_deviations.view().insert_axis(Axis(0)));
+        Ok(covariance / std_matrix)
+    }
+
+    fn spearman_correlation_with_policy(
+        &self,
+        policy: NumericPolicy,
+    ) -> Result<Array2<A>, StatisticalError>
+    where
+        A: Float + FromPrimitive,
+    {
+        let operation = StatisticalOperation::SpearmanCorrelation;
+        let ranks = policy_matrix(self, policy, operation)?;
+        let ranks = rank_rows(&ranks).map_err(|_| StatisticalError::EmptyInput {
+            context: StatisticalErrorContext::new(operation),
+        })?;
+        ranks.pearson_correlation_with_policy(NumericPolicy::propagate())
+    }
+
+    fn kendall_tau_with_policy(&self, policy: NumericPolicy) -> Result<Array2<A>, StatisticalError>
+    where
+        A: Float + FromPrimitive,
+    {
+        let operation = StatisticalOperation::KendallTau;
+        let data = policy_matrix(self, policy, operation)?;
+        let (n_variables, n_observations) = data.dim();
+        if n_variables == 0 || n_observations == 0 {
+            return Err(StatisticalError::EmptyInput {
+                context: StatisticalErrorContext::new(operation),
+            });
+        }
+
+        let mut result = Array2::from_elem((n_variables, n_variables), A::nan());
+        for first in 0..n_variables {
+            for second in first..n_variables {
+                let tau = kendall_tau_pair(data.row(first), data.row(second));
+                result[[first, second]] = tau;
+                result[[second, first]] = tau;
+            }
+        }
+        Ok(result)
+    }
+
     private_impl! {}
+}
+
+fn policy_matrix<A>(
+    data: &ArrayRef2<A>,
+    policy: NumericPolicy,
+    operation: StatisticalOperation,
+) -> Result<Array2<A>, StatisticalError>
+where
+    A: Float,
+{
+    let (n_variables, n_observations) = data.dim();
+    let context = StatisticalErrorContext::new(operation);
+    if n_observations == 0 {
+        return Err(StatisticalError::EmptyInput { context });
+    }
+    if n_variables == 0 {
+        return Ok(Array2::zeros((0, n_observations)));
+    }
+
+    if policy == NumericPolicy::propagate() {
+        return Ok(data.to_owned());
+    }
+
+    let mut retained_observations = Vec::with_capacity(n_observations);
+    for observation in 0..n_observations {
+        let mut include = true;
+        for variable in 0..n_variables {
+            let context =
+                StatisticalErrorContext::axis_lane(operation, 1, variable).with_index(observation);
+            match apply_numeric_policy(data[[variable, observation]], policy, context)? {
+                Some(_) => {}
+                None => {
+                    include = false;
+                }
+            }
+        }
+        if include {
+            retained_observations.push(observation);
+        }
+    }
+
+    let retained = retained_observations.len();
+    if retained == 0 {
+        return Err(StatisticalError::EmptyInput { context });
+    }
+    Ok(Array2::from_shape_fn(
+        (n_variables, retained),
+        |(variable, index)| data[[variable, retained_observations[index]]],
+    ))
+}
+
+fn covariance_with_policy<A>(
+    data: &ArrayRef2<A>,
+    ddof: A,
+    policy: NumericPolicy,
+    operation: StatisticalOperation,
+) -> Result<Array2<A>, StatisticalError>
+where
+    A: Float + FromPrimitive + 'static,
+{
+    let context = StatisticalErrorContext::new(operation);
+    let filtered = policy_matrix(data, policy, operation)?;
+    let (n_variables, n_observations) = filtered.dim();
+    let n_observations_as_a = A::from_usize(n_observations).expect("length must convert to A");
+    if ddof.is_nan() || ddof < A::zero() || ddof >= n_observations_as_a {
+        return Err(StatisticalError::InvalidDegreesOfFreedom { context });
+    }
+    if n_variables == 0 {
+        return Ok(Array2::zeros((0, 0)));
+    }
+    let mean = filtered
+        .mean_axis(Axis(1))
+        .ok_or(StatisticalError::EmptyInput { context })?;
+    let denoised = &filtered - &mean.insert_axis(Axis(1));
+    let denominator = n_observations_as_a - ddof;
+    Ok(denoised
+        .dot(&denoised.t())
+        .mapv_into(|value| value / denominator))
 }
 
 /// Compute average one-based ranks for every row without modifying the input.

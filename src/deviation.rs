@@ -1,9 +1,12 @@
 use ndarray::{ArrayRef, Dimension, Zip};
-use num_traits::{Signed, ToPrimitive};
+use num_traits::{Float, Signed, ToPrimitive};
 use std::convert::Into;
 use std::ops::AddAssign;
 
-use crate::errors::MultiInputError;
+use crate::errors::{
+    MultiInputError, StatisticalError, StatisticalErrorContext, StatisticalOperation,
+};
+use crate::policies::{apply_numeric_policy_pair, NumericPolicy};
 
 /// An extension trait for `ndarray` providing functions
 /// to compute different deviation measures.
@@ -203,6 +206,89 @@ where
     where
         A: AddAssign + Clone + Signed + ToPrimitive;
 
+    /// Policy-aware deviation operations. With omission, a pair is omitted
+    /// when either input value is NaN.
+    fn count_eq_with_policy(
+        &self,
+        other: &ArrayRef<A, D>,
+        policy: NumericPolicy,
+    ) -> Result<usize, StatisticalError>
+    where
+        A: Float;
+
+    fn count_neq_with_policy(
+        &self,
+        other: &ArrayRef<A, D>,
+        policy: NumericPolicy,
+    ) -> Result<usize, StatisticalError>
+    where
+        A: Float;
+
+    fn sq_l2_dist_with_policy(
+        &self,
+        other: &ArrayRef<A, D>,
+        policy: NumericPolicy,
+    ) -> Result<A, StatisticalError>
+    where
+        A: Float;
+
+    fn l2_dist_with_policy(
+        &self,
+        other: &ArrayRef<A, D>,
+        policy: NumericPolicy,
+    ) -> Result<f64, StatisticalError>
+    where
+        A: Float;
+
+    fn l1_dist_with_policy(
+        &self,
+        other: &ArrayRef<A, D>,
+        policy: NumericPolicy,
+    ) -> Result<A, StatisticalError>
+    where
+        A: Float;
+
+    fn linf_dist_with_policy(
+        &self,
+        other: &ArrayRef<A, D>,
+        policy: NumericPolicy,
+    ) -> Result<A, StatisticalError>
+    where
+        A: Float;
+
+    fn mean_abs_err_with_policy(
+        &self,
+        other: &ArrayRef<A, D>,
+        policy: NumericPolicy,
+    ) -> Result<f64, StatisticalError>
+    where
+        A: Float;
+
+    fn mean_sq_err_with_policy(
+        &self,
+        other: &ArrayRef<A, D>,
+        policy: NumericPolicy,
+    ) -> Result<f64, StatisticalError>
+    where
+        A: Float;
+
+    fn root_mean_sq_err_with_policy(
+        &self,
+        other: &ArrayRef<A, D>,
+        policy: NumericPolicy,
+    ) -> Result<f64, StatisticalError>
+    where
+        A: Float;
+
+    fn peak_signal_to_noise_ratio_with_policy(
+        &self,
+        other: &ArrayRef<A, D>,
+        maxv: A,
+        policy: NumericPolicy,
+    ) -> Result<f64, StatisticalError>
+    where
+        A: Float;
+
     private_decl! {}
 }
 
@@ -351,5 +437,278 @@ where
         Ok(psnr)
     }
 
+    fn count_eq_with_policy(
+        &self,
+        other: &ArrayRef<A, D>,
+        policy: NumericPolicy,
+    ) -> Result<usize, StatisticalError>
+    where
+        A: Float,
+    {
+        let (count, included) = fold_policy_pairs(
+            self,
+            other,
+            policy,
+            StatisticalErrorContext::new(StatisticalOperation::Deviation),
+            0usize,
+            |count, first, second| count + usize::from(first == second),
+        )?;
+        if included == 0 {
+            Err(StatisticalError::EmptyInput {
+                context: StatisticalErrorContext::new(StatisticalOperation::Deviation),
+            })
+        } else {
+            Ok(count)
+        }
+    }
+
+    fn count_neq_with_policy(
+        &self,
+        other: &ArrayRef<A, D>,
+        policy: NumericPolicy,
+    ) -> Result<usize, StatisticalError>
+    where
+        A: Float,
+    {
+        let (count, included) = fold_policy_pairs(
+            self,
+            other,
+            policy,
+            StatisticalErrorContext::new(StatisticalOperation::Deviation),
+            0usize,
+            |count, first, second| count + usize::from(first != second),
+        )?;
+        if included == 0 {
+            Err(StatisticalError::EmptyInput {
+                context: StatisticalErrorContext::new(StatisticalOperation::Deviation),
+            })
+        } else {
+            Ok(count)
+        }
+    }
+
+    fn sq_l2_dist_with_policy(
+        &self,
+        other: &ArrayRef<A, D>,
+        policy: NumericPolicy,
+    ) -> Result<A, StatisticalError>
+    where
+        A: Float,
+    {
+        let context = StatisticalErrorContext::new(StatisticalOperation::Deviation);
+        let (sum, count) = fold_policy_pairs(
+            self,
+            other,
+            policy,
+            context,
+            A::zero(),
+            |sum, first, second| {
+                let difference = first - second;
+                sum + difference * difference
+            },
+        )?;
+        if count == 0 {
+            return Err(StatisticalError::EmptyInput { context });
+        }
+        Ok(sum)
+    }
+
+    fn l2_dist_with_policy(
+        &self,
+        other: &ArrayRef<A, D>,
+        policy: NumericPolicy,
+    ) -> Result<f64, StatisticalError>
+    where
+        A: Float,
+    {
+        let context = StatisticalErrorContext::new(StatisticalOperation::Deviation);
+        let (sum, count) = fold_policy_pairs(
+            self,
+            other,
+            policy,
+            context,
+            A::zero(),
+            |sum, first, second| {
+                let difference = first - second;
+                sum + difference * difference
+            },
+        )?;
+        if count == 0 {
+            return Err(StatisticalError::EmptyInput { context });
+        }
+        Ok(sum.to_f64().expect("failed cast from type A to f64").sqrt())
+    }
+
+    fn l1_dist_with_policy(
+        &self,
+        other: &ArrayRef<A, D>,
+        policy: NumericPolicy,
+    ) -> Result<A, StatisticalError>
+    where
+        A: Float,
+    {
+        let context = StatisticalErrorContext::new(StatisticalOperation::Deviation);
+        let (sum, count) = fold_policy_pairs(
+            self,
+            other,
+            policy,
+            context,
+            A::zero(),
+            |sum, first, second| sum + (first - second).abs(),
+        )?;
+        if count == 0 {
+            return Err(StatisticalError::EmptyInput { context });
+        }
+        Ok(sum)
+    }
+
+    fn linf_dist_with_policy(
+        &self,
+        other: &ArrayRef<A, D>,
+        policy: NumericPolicy,
+    ) -> Result<A, StatisticalError>
+    where
+        A: Float,
+    {
+        let context = StatisticalErrorContext::new(StatisticalOperation::Deviation);
+        let (maximum, count) = fold_policy_pairs(
+            self,
+            other,
+            policy,
+            context,
+            A::zero(),
+            |maximum, first, second| {
+                let value = (first - second).abs();
+                if value > maximum {
+                    value
+                } else {
+                    maximum
+                }
+            },
+        )?;
+        if count == 0 {
+            return Err(StatisticalError::EmptyInput { context });
+        }
+        Ok(maximum)
+    }
+
+    fn mean_abs_err_with_policy(
+        &self,
+        other: &ArrayRef<A, D>,
+        policy: NumericPolicy,
+    ) -> Result<f64, StatisticalError>
+    where
+        A: Float,
+    {
+        let context = StatisticalErrorContext::new(StatisticalOperation::Deviation);
+        let (sum, count) = fold_policy_pairs(
+            self,
+            other,
+            policy,
+            context,
+            A::zero(),
+            |sum, first, second| sum + (first - second).abs(),
+        )?;
+        if count == 0 {
+            return Err(StatisticalError::EmptyInput { context });
+        }
+        let sum = sum.to_f64().expect("failed cast from type A to f64");
+        Ok(sum / count as f64)
+    }
+
+    fn mean_sq_err_with_policy(
+        &self,
+        other: &ArrayRef<A, D>,
+        policy: NumericPolicy,
+    ) -> Result<f64, StatisticalError>
+    where
+        A: Float,
+    {
+        let context = StatisticalErrorContext::new(StatisticalOperation::Deviation);
+        let (sum, count) = fold_policy_pairs(
+            self,
+            other,
+            policy,
+            context,
+            A::zero(),
+            |sum, first, second| {
+                let difference = first - second;
+                sum + difference * difference
+            },
+        )?;
+        if count == 0 {
+            return Err(StatisticalError::EmptyInput { context });
+        }
+        let sum = sum.to_f64().expect("failed cast from type A to f64");
+        Ok(sum / count as f64)
+    }
+
+    fn root_mean_sq_err_with_policy(
+        &self,
+        other: &ArrayRef<A, D>,
+        policy: NumericPolicy,
+    ) -> Result<f64, StatisticalError>
+    where
+        A: Float,
+    {
+        Ok(self.mean_sq_err_with_policy(other, policy)?.sqrt())
+    }
+
+    fn peak_signal_to_noise_ratio_with_policy(
+        &self,
+        other: &ArrayRef<A, D>,
+        maxv: A,
+        policy: NumericPolicy,
+    ) -> Result<f64, StatisticalError>
+    where
+        A: Float,
+    {
+        let maxv = maxv.to_f64().expect("failed cast from type A to f64");
+        let mse = self.mean_sq_err_with_policy(other, policy)?;
+        Ok(10. * f64::log10(maxv * maxv / mse))
+    }
+
     private_impl! {}
+}
+
+fn fold_policy_pairs<A, D, R, F>(
+    first: &ArrayRef<A, D>,
+    second: &ArrayRef<A, D>,
+    policy: NumericPolicy,
+    context: StatisticalErrorContext,
+    initial: R,
+    mut fold: F,
+) -> Result<(R, usize), StatisticalError>
+where
+    A: Float,
+    D: Dimension,
+    F: FnMut(R, A, A) -> R,
+{
+    if first.is_empty() {
+        return Err(StatisticalError::EmptyInput { context });
+    }
+    if first.shape() != second.shape() {
+        return Err(StatisticalError::ShapeMismatch {
+            context,
+            first_shape: first.shape().to_vec(),
+            second_shape: second.shape().to_vec(),
+        });
+    }
+
+    let mut state = initial;
+    let mut count = 0;
+    for (index, (first, second)) in first
+        .iter()
+        .copied()
+        .zip(second.iter().copied())
+        .enumerate()
+    {
+        if let Some((first, second)) =
+            apply_numeric_policy_pair(first, second, policy, context.with_index(index))?
+        {
+            state = fold(state, first, second);
+            count += 1;
+        }
+    }
+    Ok((state, count))
 }

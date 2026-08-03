@@ -1,5 +1,9 @@
 //! Information theory (e.g. entropy, KL divergence, etc.).
-use crate::errors::{EmptyInput, MultiInputError, ShapeMismatch};
+use crate::errors::{
+    EmptyInput, MultiInputError, ShapeMismatch, StatisticalError, StatisticalErrorContext,
+    StatisticalOperation,
+};
+use crate::policies::{apply_numeric_policy_pair, fold_with_numeric_policy, NumericPolicy};
 use ndarray::{Array, ArrayRef, Dimension, Zip};
 use num_traits::Float;
 
@@ -118,6 +122,29 @@ where
     where
         A: Float;
 
+    /// Policy-aware entropy using the shared missing/non-finite contract.
+    fn entropy_with_policy(&self, policy: NumericPolicy) -> Result<A, StatisticalError>
+    where
+        A: Float;
+
+    /// Policy-aware KL divergence. Missing pairs are omitted together.
+    fn kl_divergence_with_policy(
+        &self,
+        q: &ArrayRef<A, D>,
+        policy: NumericPolicy,
+    ) -> Result<A, StatisticalError>
+    where
+        A: Float;
+
+    /// Policy-aware cross entropy. Missing pairs are omitted together.
+    fn cross_entropy_with_policy(
+        &self,
+        q: &ArrayRef<A, D>,
+        policy: NumericPolicy,
+    ) -> Result<A, StatisticalError>
+    where
+        A: Float;
+
     private_decl! {}
 }
 
@@ -209,7 +236,107 @@ where
         Ok(cross_entropy)
     }
 
+    fn entropy_with_policy(&self, policy: NumericPolicy) -> Result<A, StatisticalError>
+    where
+        A: Float,
+    {
+        let context = StatisticalErrorContext::new(StatisticalOperation::Entropy);
+        let (sum, count) = fold_with_numeric_policy(
+            self.iter().copied(),
+            policy,
+            context,
+            A::zero(),
+            |sum, value| {
+                if value == A::zero() {
+                    sum
+                } else {
+                    sum + value * value.ln()
+                }
+            },
+        )?;
+        if count == 0 {
+            return Err(StatisticalError::EmptyInput { context });
+        }
+        Ok(-sum)
+    }
+
+    fn kl_divergence_with_policy(
+        &self,
+        q: &ArrayRef<A, D>,
+        policy: NumericPolicy,
+    ) -> Result<A, StatisticalError>
+    where
+        A: Float,
+    {
+        let context = StatisticalErrorContext::new(StatisticalOperation::KLDivergence);
+        let (sum, count) = fold_policy_pairs(self, q, policy, context, A::zero(), |sum, p, q| {
+            if p == A::zero() {
+                sum
+            } else {
+                sum + p * (q / p).ln()
+            }
+        })?;
+        if count == 0 {
+            return Err(StatisticalError::EmptyInput { context });
+        }
+        Ok(-sum)
+    }
+
+    fn cross_entropy_with_policy(
+        &self,
+        q: &ArrayRef<A, D>,
+        policy: NumericPolicy,
+    ) -> Result<A, StatisticalError>
+    where
+        A: Float,
+    {
+        let context = StatisticalErrorContext::new(StatisticalOperation::CrossEntropy);
+        let (sum, count) = fold_policy_pairs(self, q, policy, context, A::zero(), |sum, p, q| {
+            if p == A::zero() {
+                sum
+            } else {
+                sum + p * q.ln()
+            }
+        })?;
+        if count == 0 {
+            return Err(StatisticalError::EmptyInput { context });
+        }
+        Ok(-sum)
+    }
+
     private_impl! {}
+}
+
+fn fold_policy_pairs<A, D, R, F>(
+    p: &ArrayRef<A, D>,
+    q: &ArrayRef<A, D>,
+    policy: NumericPolicy,
+    context: StatisticalErrorContext,
+    initial: R,
+    mut fold: F,
+) -> Result<(R, usize), StatisticalError>
+where
+    A: Float,
+    D: Dimension,
+    F: FnMut(R, A, A) -> R,
+{
+    if p.shape() != q.shape() {
+        return Err(StatisticalError::ShapeMismatch {
+            context,
+            first_shape: p.shape().to_vec(),
+            second_shape: q.shape().to_vec(),
+        });
+    }
+
+    let mut state = initial;
+    let mut count = 0;
+    for (index, (p, q)) in p.iter().copied().zip(q.iter().copied()).enumerate() {
+        if let Some((p, q)) = apply_numeric_policy_pair(p, q, policy, context.with_index(index))? {
+            state = fold(state, p, q);
+            count += 1;
+        }
+    }
+    Ok((state, count))
 }
 
 #[cfg(test)]
